@@ -68,6 +68,7 @@ func main() {
 	flag.BoolVar(showVersion, "v", false, "print version and exit (shorthand)")
 	watchFlag := flag.Bool("watch", false, "watch config file and hot-reload on change")
 	watchInterval := flag.Duration("watch-interval", 2*time.Second, "config file poll interval when -watch is set")
+	validateFlag := flag.Bool("validate", false, "validate config and exit")
 	flag.Usage = func() { writeUsage(os.Stderr) }
 
 	// Subcommands (scan, help, version). The gateway itself keeps its
@@ -82,6 +83,16 @@ func main() {
 
 	if *showVersion {
 		fmt.Println(versionString())
+		os.Exit(0)
+	}
+
+	if *validateFlag {
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Printf("config ok: %d server(s)\n", len(cfg.Servers))
 		os.Exit(0)
 	}
 

@@ -48,6 +48,7 @@ Summary  2 servers, 7 tools inspected — 1 critical, 4 high, 2 medium, 2 info
 - Connects to each one the way your client does and reads every tool definition: descriptions, parameter schemas and server instructions.
 - Checks them against 15 fixed rules and prints what is wrong and how to fix it.
 - Never calls a tool. A scan does start your stdio servers, as your client would, so only scan configs you would run anyway.
+- Reports the context cost of tool definitions: per-server tool count, the size of the `tools/list` result in bytes, a rough token estimate (`bytes / 4`), and the five longest descriptions across all servers.
 
 A clean scan is not proof that a server is safe ([limits](docs/limits.md)).
 

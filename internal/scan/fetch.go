@@ -33,6 +33,8 @@ type Inventory struct {
 	Version      string            `json:"serverVersion,omitempty"`
 	Instructions string            `json:"instructions,omitempty"`
 	Tools        []json.RawMessage `json:"-"`
+	// ToolsBytes is the sum of the sizes of the tools/list result JSON pages.
+	ToolsBytes int64 `json:"-"`
 }
 
 // rpcFunc sends one JSON-RPC request and returns its result.
@@ -351,6 +353,9 @@ func handshakeAndList(ctx context.Context, call rpcFunc, notify notifyFunc, clie
 		if err != nil {
 			return inv, fmt.Errorf("tools/list: %w", err)
 		}
+		// Count the tools/list result JSON exactly as it arrived, before
+		// parsing, so the reported size matches what the server sent.
+		inv.ToolsBytes += int64(len(res))
 		list, err := mcp.ParseToolsListResult(res)
 		if err != nil {
 			return inv, fmt.Errorf("tools/list: %w", err)

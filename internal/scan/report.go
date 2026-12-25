@@ -130,6 +130,30 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 	}
 	fmt.Fprintln(w)
 
+	if len(r.Servers) > 0 {
+		fmt.Fprintln(w, p.bold("Context cost"))
+		fmt.Fprintf(w, "  %-24s %6s %10s %10s\n", "server", "tools", "bytes", "~tokens")
+		for _, s := range r.Servers {
+			fmt.Fprintf(w, "  %-24s %6d %10d %10s\n", SafeText(s.Name), len(s.Tools), s.ContextBytes, formatTokens(int(s.ContextBytes/4)))
+		}
+		var total int64
+		if r.ContextCost != nil {
+			total = r.ContextCost.Bytes
+		} else {
+			for _, s := range r.Servers {
+				total += s.ContextBytes
+			}
+		}
+		fmt.Fprintf(w, "  %s, %s: ~%s tokens of tool definitions per request\n", plural(len(r.Servers), "server"), plural(r.ToolCount(), "tool"), formatTokens(int(total/4)))
+		if ld := r.LongestDescriptions; len(ld) > 0 {
+			fmt.Fprintln(w, p.dim("  longest descriptions:"))
+			for _, d := range ld {
+				fmt.Fprintf(w, "    %s/%s: %d bytes\n", SafeText(d.Server), SafeText(d.Tool), d.DescriptionBytes)
+			}
+		}
+		fmt.Fprintln(w)
+	}
+
 	byServer := map[string][]Finding{}
 	for _, f := range r.Findings {
 		byServer[f.Server] = append(byServer[f.Server], f)
@@ -304,6 +328,13 @@ func countAtLeast(fs []Finding, min Severity) int {
 		}
 	}
 	return n
+}
+
+func formatTokens(n int) string {
+	if n >= 1000 {
+		return fmt.Sprintf("%.0fK", float64(n)/1000.0)
+	}
+	return strconv.Itoa(n)
 }
 
 func plural(n int, word string) string {

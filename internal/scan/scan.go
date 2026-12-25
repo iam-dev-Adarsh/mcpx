@@ -61,22 +61,41 @@ type Options struct {
 // ServerResult is the outcome of scanning one server.
 type ServerResult struct {
 	Server
-	ServerName   string            `json:"serverName,omitempty"`
-	Version      string            `json:"serverVersion,omitempty"`
-	Tools        []string          `json:"tools"`
-	Error        string            `json:"error,omitempty"`
-	Instructions string            `json:"-"`
-	rawTools     []json.RawMessage // tool definitions as advertised
+	ServerName      string            `json:"serverName,omitempty"`
+	Version         string            `json:"serverVersion,omitempty"`
+	Tools           []string          `json:"tools"`
+	Error           string            `json:"error,omitempty"`
+	Instructions    string            `json:"-"`
+	ContextBytes    int64             `json:"contextBytes"`
+	EstimatedTokens int               `json:"estimatedTokens"`
+	rawTools        []json.RawMessage // tool definitions as advertised
+}
+
+// ContextCost is the estimated context cost of all scanned servers.
+type ContextCost struct {
+	Servers         int   `json:"servers"`
+	Tools           int   `json:"tools"`
+	Bytes           int64 `json:"bytes"`
+	EstimatedTokens int   `json:"estimatedTokens"`
+}
+
+// LongestDescription is one of the tools with the longest description.
+type LongestDescription struct {
+	Server           string `json:"server"`
+	Tool             string `json:"tool"`
+	DescriptionBytes int    `json:"descriptionBytes"`
 }
 
 // Report is the full result of a scan.
 type Report struct {
-	Version         string         `json:"version"`
-	Configs         []ConfigFile   `json:"configs"`
-	Servers         []ServerResult `json:"servers"`
-	Findings        []Finding      `json:"findings"`
-	BaselineCreated bool           `json:"baselineCreated,omitempty"`
-	Demo            bool           `json:"-"`
+	Version             string               `json:"version"`
+	Configs             []ConfigFile         `json:"configs"`
+	Servers             []ServerResult       `json:"servers"`
+	Findings            []Finding            `json:"findings"`
+	BaselineCreated     bool                 `json:"baselineCreated,omitempty"`
+	Demo                bool                 `json:"-"`
+	ContextCost         *ContextCost         `json:"contextCost,omitempty"`
+	LongestDescriptions []LongestDescription `json:"longestDescriptions,omitempty"`
 }
 
 // Run discovers servers, fetches their tools, and analyzes them.
@@ -126,6 +145,8 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				if inv != nil {
 					r.ServerName, r.Version, r.Instructions = inv.ServerName, inv.Version, inv.Instructions
 					r.rawTools = inv.Tools
+					r.ContextBytes = inv.ToolsBytes
+					r.EstimatedTokens = int(inv.ToolsBytes / 4)
 					for _, t := range inv.Tools {
 						r.Tools = append(r.Tools, mcp.ToolName(t))
 					}
@@ -145,6 +166,19 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	wg.Wait()
 
 	rep := &Report{Version: opts.Version, Configs: configs, Servers: results}
+	var totalBytes int64
+	var totalTools int
+	for _, s := range results {
+		totalBytes += s.ContextBytes
+		totalTools += len(s.Tools)
+	}
+	rep.ContextCost = &ContextCost{
+		Servers:         len(results),
+		Tools:           totalTools,
+		Bytes:           totalBytes,
+		EstimatedTokens: int(totalBytes / 4),
+	}
+	rep.LongestDescriptions = computeLongestDescriptions(results)
 	rep.Findings = Analyze(results)
 
 	// A cancelled scan has cut-off results; pinning them would corrupt the
@@ -196,6 +230,44 @@ func Analyze(results []ServerResult) []Finding {
 	out = append(out, cross...)
 	sortFindings(out)
 	return out
+}
+
+func computeLongestDescriptions(results []ServerResult) []LongestDescription {
+	var cands []LongestDescription
+	for _, s := range results {
+		for _, raw := range s.rawTools {
+			var t struct {
+				Name        string `json:"name"`
+				Description string `json:"description"`
+			}
+			_ = json.Unmarshal(raw, &t)
+			tool := t.Name
+			if tool == "" {
+				tool = mcp.ToolName(raw)
+			}
+			cands = append(cands, LongestDescription{
+				Server:           s.Name,
+				Tool:             tool,
+				DescriptionBytes: len(t.Description),
+			})
+		}
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].DescriptionBytes != cands[j].DescriptionBytes {
+			return cands[i].DescriptionBytes > cands[j].DescriptionBytes
+		}
+		if cands[i].Server != cands[j].Server {
+			return cands[i].Server < cands[j].Server
+		}
+		return cands[i].Tool < cands[j].Tool
+	})
+	if len(cands) > 5 {
+		cands = cands[:5]
+	}
+	if cands == nil {
+		cands = []LongestDescription{}
+	}
+	return cands
 }
 
 func sortFindings(f []Finding) {

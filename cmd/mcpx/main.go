@@ -92,17 +92,28 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		// Open and close the audit log the same way a reload does, so a
-		// config that a real start or SIGHUP rejects is rejected here too.
+		// Load the config, build the gateway and open the audit log as a
+		// reload does, and check the listen address without binding it. It
+		// can't tell whether the address can actually be bound.
 		// This creates the audit file when it is missing, like a real start.
 		al, err := openAudit(cfg)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		if _, err := buildGateway(cfg, al, newCollector(), integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), nil); err != nil {
+			_ = al.Close()
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		_ = al.Close()
 		// Check the listen address without binding a port.
-		if _, _, err := net.SplitHostPort(cfg.Listen); err != nil {
+		_, port, err := net.SplitHostPort(cfg.Listen)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if _, err := net.LookupPort("tcp", port); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

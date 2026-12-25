@@ -116,3 +116,55 @@ func TestValidateFlagBadListenAddress(t *testing.T) {
 		t.Errorf("stderr %q missing error about missing port", stderr.String())
 	}
 }
+
+func TestValidateFlagBadServerURL(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeConfig(t, path, "listen: 127.0.0.1:0\nservers:\n  - name: a\n    url: \"://nohost\"\n")
+
+	cmd := exec.Command(exe, "-validate", "-c", path) //nolint:gosec
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err == nil {
+		t.Fatalf("expected failure, got success\nstdout=%s\nstderr=%s", stdout.String(), stderr.String())
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 1 {
+		t.Errorf("exit code = %v, want 1", err)
+	}
+	if stdout.String() != "" {
+		t.Errorf("stdout %q, want empty", stdout.String())
+	}
+}
+
+func TestValidateFlagBadListenPort(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeConfig(t, path, "listen: 127.0.0.1:99999\nservers:\n  - name: a\n    url: http://127.0.0.1:1/mcp\n")
+
+	cmd := exec.Command(exe, "-validate", "-c", path) //nolint:gosec
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err == nil {
+		t.Fatalf("expected failure, got success\nstdout=%s\nstderr=%s", stdout.String(), stderr.String())
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 1 {
+		t.Errorf("exit code = %v, want 1", err)
+	}
+	if stdout.String() != "" {
+		t.Errorf("stdout %q, want empty", stdout.String())
+	}
+}

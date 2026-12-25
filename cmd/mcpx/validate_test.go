@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,28 +144,55 @@ func TestValidateFlagBadServerURL(t *testing.T) {
 	}
 }
 
-func TestValidateFlagBadListenPort(t *testing.T) {
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
+func TestValidateFlagListenPort(t *testing.T) {
+	cases := []struct {
+		name   string
+		listen string
+		ok     bool
+	}{
+		{name: "port zero", listen: ":0", ok: true},
+		{name: "empty port", listen: "127.0.0.1:", ok: true},
+		{name: "named port", listen: "localhost:http", ok: true},
+		{name: "ipv6 port zero", listen: "[::1]:0", ok: true},
+		{name: "port too high", listen: "127.0.0.1:99999", ok: false},
+		{name: "negative port", listen: "127.0.0.1:-1", ok: false},
+		{name: "non-numeric port", listen: "127.0.0.1:abc", ok: false},
+		{name: "unix socket", listen: "unix:/tmp/x.sock", ok: false},
 	}
-	path := filepath.Join(t.TempDir(), "mcpx.yaml")
-	writeConfig(t, path, "listen: 127.0.0.1:99999\nservers:\n  - name: a\n    url: http://127.0.0.1:1/mcp\n")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "mcpx.yaml")
+			writeConfig(t, path, fmt.Sprintf("listen: %q\nservers:\n  - name: a\n    url: http://127.0.0.1:1/mcp\n", tc.listen))
 
-	cmd := exec.Command(exe, "-validate", "-c", path) //nolint:gosec
-	cmd.Env = append(os.Environ(), runMainEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err = cmd.Run()
-	if err == nil {
-		t.Fatalf("expected failure, got success\nstdout=%s\nstderr=%s", stdout.String(), stderr.String())
-	}
-	exitErr, ok := err.(*exec.ExitError)
-	if !ok || exitErr.ExitCode() != 1 {
-		t.Errorf("exit code = %v, want 1", err)
-	}
-	if stdout.String() != "" {
-		t.Errorf("stdout %q, want empty", stdout.String())
+			cmd := exec.Command(exe, "-validate", "-c", path) //nolint:gosec
+			cmd.Env = append(os.Environ(), runMainEnv+"=1")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+			err = cmd.Run()
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("validate failed: %v\nstdout=%s\nstderr=%s", err, stdout.String(), stderr.String())
+				}
+				if got := strings.TrimSpace(stdout.String()); got != "config ok: 1 server(s)" {
+					t.Errorf("stdout %q, want %q", got, "config ok: 1 server(s)")
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected failure, got success\nstdout=%s\nstderr=%s", stdout.String(), stderr.String())
+			}
+			exitErr, ok := err.(*exec.ExitError)
+			if !ok || exitErr.ExitCode() != 1 {
+				t.Errorf("exit code = %v, want 1", err)
+			}
+			if stdout.String() != "" {
+				t.Errorf("stdout %q, want empty", stdout.String())
+			}
+		})
 	}
 }

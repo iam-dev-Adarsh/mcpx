@@ -170,7 +170,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		if ld := r.LongestDescriptions; len(ld) > 0 {
 			fmt.Fprintln(w, p.dim("  longest descriptions:"))
 			for _, d := range ld {
-				fmt.Fprintf(w, "    %s/%s: %d bytes\n", SafeText(d.Server), SafeText(d.Tool), d.DescriptionBytes)
+				fmt.Fprintf(w, "    %s/%s: %s\n", SafeText(d.Server), clipDots(SafeText(d.Tool), 64), plural(d.DescriptionBytes, "byte"))
 			}
 		}
 		fmt.Fprintln(w)
@@ -353,7 +353,7 @@ func countAtLeast(fs []Finding, min Severity) int {
 }
 
 func formatTokens(n int) string {
-	if n >= 1000000 {
+	if n >= 999500 {
 		return fmt.Sprintf("%.1fM", float64(n)/1000000.0)
 	}
 	if n >= 1000 {
@@ -545,4 +545,17 @@ func clipName(s string, width int) string {
 		return "…"
 	}
 	return string(r[:width-1]) + "…"
+}
+
+// clipDots truncates s to at most width runes, appending "..." when it does
+// not fit, so very long tool names cannot flood the report.
+func clipDots(s string, width int) string {
+	r := []rune(s)
+	if len(r) <= width {
+		return s
+	}
+	if width <= 3 {
+		return "..."[:width]
+	}
+	return string(r[:width-3]) + "..."
 }

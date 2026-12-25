@@ -47,7 +47,7 @@ func Demo(version string) *Report {
 	}
 
 	toolsList, _ := json.Marshal(map[string]any{"tools": rawTools})
-	toolsBytes := int64(len(toolsList))
+	toolsBytes := compactResultSize(toolsList)
 	names := make([]string, len(rawTools))
 	for i, raw := range rawTools {
 		names[i] = mcp.ToolName(raw)

@@ -77,6 +77,7 @@ type ContextCost struct {
 	Tools           int   `json:"tools"`
 	Bytes           int64 `json:"bytes"`
 	EstimatedTokens int   `json:"estimatedTokens"`
+	Unmeasured      int   `json:"unmeasured"`
 }
 
 // LongestDescription is one of the tools with the longest description.
@@ -145,14 +146,22 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 				if inv != nil {
 					r.ServerName, r.Version, r.Instructions = inv.ServerName, inv.Version, inv.Instructions
 					r.rawTools = inv.Tools
-					r.ContextBytes = inv.ToolsBytes
-					r.EstimatedTokens = int(inv.ToolsBytes / 4)
+					if len(inv.Tools) > 0 {
+						r.ContextBytes = inv.ToolsBytes
+						r.EstimatedTokens = int(inv.ToolsBytes / 4)
+					} else {
+						r.ContextBytes = 0
+						r.EstimatedTokens = 0
+					}
 					for _, t := range inv.Tools {
 						r.Tools = append(r.Tools, mcp.ToolName(t))
 					}
 				}
 				if err != nil {
 					r.Error = s.redactError(err.Error())
+					r.ContextBytes = 0
+					r.EstimatedTokens = 0
+					r.rawTools = nil
 				}
 			}
 			results[i] = r
@@ -169,8 +178,10 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	var totalBytes int64
 	var totalTools int
 	var contextServers int
+	var unmeasured int
 	for _, s := range results {
-		if len(s.Tools) == 0 {
+		if len(s.Tools) == 0 || s.Error != "" {
+			unmeasured++
 			continue
 		}
 		totalBytes += s.ContextBytes
@@ -182,6 +193,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		Tools:           totalTools,
 		Bytes:           totalBytes,
 		EstimatedTokens: int(totalBytes / 4),
+		Unmeasured:      unmeasured,
 	}
 	rep.LongestDescriptions = computeLongestDescriptions(results)
 	rep.Findings = Analyze(results)
@@ -240,6 +252,9 @@ func Analyze(results []ServerResult) []Finding {
 func computeLongestDescriptions(results []ServerResult) []LongestDescription {
 	var cands []LongestDescription
 	for _, s := range results {
+		if s.Error != "" {
+			continue
+		}
 		for _, raw := range s.rawTools {
 			var t struct {
 				Name        string `json:"name"`

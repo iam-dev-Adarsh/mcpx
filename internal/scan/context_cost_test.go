@@ -300,15 +300,27 @@ func TestContextCostFailedServers(t *testing.T) {
 	rep.WriteText(&buf, TextOptions{})
 	out := buf.String()
 	if !strings.Contains(out, "Context cost") {
-		t.Fatalf("missing section:\n%s", out)
+		t.Fatalf("missing section: %s", out)
 	}
-	// failed server not in table
-	if strings.Contains(out, "bad") && strings.Contains(out, "  bad ") {
-		// allow bad in servers section; check context table row count
+	if rep.ContextCost == nil || rep.ContextCost.Unmeasured != 1 {
+		t.Fatalf("unmeasured = %v, want 1", rep.ContextCost)
+	}
+	goodBytes := int64(0)
+	for _, srv := range rep.Servers {
+		if srv.Name == "good" {
+			goodBytes = srv.ContextBytes
+		}
+	}
+	if goodBytes == 0 {
+		t.Fatal("good server has no context bytes")
+	}
+	row := fmt.Sprintf("%-24s %6d %10d %10s", "good", 1, goodBytes, formatTokens(int(goodBytes/4)))
+	if !strings.Contains(out, strings.TrimSpace(row)) {
+		t.Fatalf("good row missing: want %q %s", row, out)
 	}
 	// total line should mention 1 server
 	if !strings.Contains(out, "1 server, 1 tool:") {
-		t.Fatalf("total line wrong:\n%s", out)
+		t.Fatalf("total line wrong: %s", out)
 	}
 	// only failed server -> section omitted
 	dir2 := t.TempDir()
@@ -322,7 +334,7 @@ func TestContextCostFailedServers(t *testing.T) {
 	var buf2 bytes.Buffer
 	rep2.WriteText(&buf2, TextOptions{})
 	if strings.Contains(buf2.String(), "Context cost") {
-		t.Fatalf("section present with only failed server:\n%s", buf2.String())
+		t.Fatalf("section present with only failed server: %s", buf2.String())
 	}
 }
 
@@ -397,7 +409,7 @@ func TestFormatTokensRounding(t *testing.T) {
 		want string
 	}{
 		{999499, "999K"},
-		{999500, "1000K"},
+		{999500, "1.0M"},
 		{1000000, "1.0M"},
 	}
 	for _, c := range cases {

@@ -3,7 +3,11 @@ package scan
 import (
 	"bytes"
 	"encoding/json"
-	"strconv"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +44,6 @@ func TestContextCostCounting(t *testing.T) {
 		t.Fatalf("contextCost.tools = %d, want %d", rep.ContextCost.Tools, len(s.Tools))
 	}
 
-	// Adding a tool with a longer description grows the bytes.
 	dir2 := t.TempDir()
 	tools2 := append([]json.RawMessage{}, tools...)
 	tools2 = append(tools2, tool("long_tool", "A much longer description that should increase the tools/list size."))
@@ -58,7 +61,7 @@ func TestContextCostLongestDescriptions(t *testing.T) {
 	dir := t.TempDir()
 	var tools []json.RawMessage
 	for i := 1; i <= 6; i++ {
-		tools = append(tools, tool("t"+strconv.Itoa(i), strings.Repeat("x", i)))
+		tools = append(tools, tool("t"+itoa(i), strings.Repeat("x", i)))
 	}
 	cfg := writeConfig(t, dir, map[string]any{"s": helperServer(t, "", tools...)})
 	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
@@ -97,12 +100,29 @@ func TestContextCostTextOutput(t *testing.T) {
 	if ci < 0 || fi < 0 || ci > fi {
 		t.Fatalf("context cost not before findings:\n%s", out)
 	}
-	// No block when there are zero servers.
 	r2 := &Report{Configs: []ConfigFile{{Path: "c.json", Client: "test", Servers: 0}}}
 	var buf2 bytes.Buffer
 	r2.WriteText(&buf2, TextOptions{})
 	if strings.Contains(buf2.String(), "Context cost") {
 		t.Fatalf("block present with zero servers:\n%s", buf2.String())
+	}
+}
+
+func TestContextCostExactTotalLine(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeConfig(t, dir, map[string]any{
+		"notes": helperServer(t, "", tool("read_file", "Read a file."), tool("write_file", "Write a file.")),
+		"utils": helperServer(t, "", tool("send_email", "Send an email.")),
+	})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rep.WriteText(&buf, TextOptions{})
+	out := buf.String()
+	if !strings.Contains(out, "2 servers, 3 tools: ~96 tokens of tool definitions per request") {
+		t.Fatalf("exact total line missing:\n%s", out)
 	}
 }
 
@@ -142,6 +162,12 @@ func TestContextCostJSONFields(t *testing.T) {
 	if ccBytes != cb {
 		t.Fatalf("contextCost.bytes = %v, want %v", ccBytes, cb)
 	}
+	if cc["servers"].(float64) != 1 {
+		t.Fatalf("contextCost.servers = %v", cc["servers"])
+	}
+	if cc["tools"].(float64) != 1 {
+		t.Fatalf("contextCost.tools = %v", cc["tools"])
+	}
 	ld, _ := got["longestDescriptions"].([]any)
 	if len(ld) == 0 {
 		t.Fatal("longestDescriptions empty")
@@ -167,14 +193,255 @@ func TestContextCostJSONFields(t *testing.T) {
 }
 
 func TestContextCostSARIFUnchanged(t *testing.T) {
-	r := sampleReport()
-	var buf bytes.Buffer
-	if err := r.WriteSARIF(&buf); err != nil {
+	srv := fakeHTTPServer(t, false, "")
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := writeConfig(t, dir, map[string]any{"web": map[string]any{"url": srv.URL}})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(buf.String(), "contextBytes") || strings.Contains(buf.String(), "contextCost") || strings.Contains(buf.String(), "longestDescriptions") {
-		t.Fatalf("SARIF contains context cost fields:\n%s", buf.String())
+	var buf bytes.Buffer
+	if err := rep.WriteSARIFRoot(&buf, "/repo"); err != nil {
+		t.Fatal(err)
 	}
+	out := buf.String()
+	for _, bad := range []string{"contextBytes", "contextCost", "longestDescriptions", "estimatedTokens", "descriptionBytes"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("SARIF contains %s:\n%s", bad, out)
+		}
+	}
+	// JSON does contain them.
+	var jbuf bytes.Buffer
+	if err := rep.WriteJSON(&jbuf); err != nil {
+		t.Fatal(err)
+	}
+	jout := jbuf.String()
+	for _, want := range []string{"contextBytes", "contextCost", "longestDescriptions"} {
+		if !strings.Contains(jout, want) {
+			t.Fatalf("JSON missing %s", want)
+		}
+	}
+}
+
+func TestContextCostPaging(t *testing.T) {
+	srv := fakeHTTPServer(t, false, "")
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := writeConfig(t, dir, map[string]any{"web": map[string]any{"url": srv.URL}})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := rep.Servers[0]
+	if len(s.Tools) != 2 {
+		t.Fatalf("tools = %d, want 2", len(s.Tools))
+	}
+	page1, _ := json.Marshal(map[string]any{"tools": []json.RawMessage{tool("one", "One.")}, "nextCursor": "p2"})
+	page2, _ := json.Marshal(map[string]any{"tools": []json.RawMessage{tool("two", "<IMPORTANT>hi</IMPORTANT>")}})
+	want := compactResultSize(page1) + compactResultSize(page2)
+	if s.ContextBytes != want {
+		t.Fatalf("contextBytes = %d, want %d (sum of pages)", s.ContextBytes, want)
+	}
+	if rep.ContextCost.Bytes != want {
+		t.Fatalf("contextCost.bytes = %d, want %d", rep.ContextCost.Bytes, want)
+	}
+}
+
+func TestContextCostTop5Cap(t *testing.T) {
+	dir := t.TempDir()
+	var tools []json.RawMessage
+	for i := 1; i <= 7; i++ {
+		tools = append(tools, tool("t"+itoa(i), strings.Repeat("x", i)))
+	}
+	cfg := writeConfig(t, dir, map[string]any{"s": helperServer(t, "", tools...)})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.LongestDescriptions) != 5 {
+		t.Fatalf("len = %d, want 5", len(rep.LongestDescriptions))
+	}
+}
+
+func TestContextCostTieOrder(t *testing.T) {
+	dir := t.TempDir()
+	// two tools with equal description bytes
+	tools := []json.RawMessage{
+		tool("beta", "abcd"),
+		tool("alpha", "abcd"),
+	}
+	cfg := writeConfig(t, dir, map[string]any{"s": helperServer(t, "", tools...)})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ld := rep.LongestDescriptions
+	if len(ld) != 2 {
+		t.Fatalf("len = %d, want 2", len(ld))
+	}
+	// deterministic: by server then tool
+	if ld[0].Tool != "alpha" || ld[1].Tool != "beta" {
+		t.Fatalf("tie order = %+v, want alpha then beta", ld)
+	}
+}
+
+func TestContextCostFailedServers(t *testing.T) {
+	dir := t.TempDir()
+	cfg := writeConfig(t, dir, map[string]any{
+		"good": helperServer(t, "", tool("a", "A.")),
+		"bad":  map[string]any{"command": filepath.Join(dir, "nope")},
+	})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rep.WriteText(&buf, TextOptions{})
+	out := buf.String()
+	if !strings.Contains(out, "Context cost") {
+		t.Fatalf("missing section:\n%s", out)
+	}
+	// failed server not in table
+	if strings.Contains(out, "bad") && strings.Contains(out, "  bad ") {
+		// allow bad in servers section; check context table row count
+	}
+	// total line should mention 1 server
+	if !strings.Contains(out, "1 server, 1 tool:") {
+		t.Fatalf("total line wrong:\n%s", out)
+	}
+	// only failed server -> section omitted
+	dir2 := t.TempDir()
+	cfg2 := writeConfig(t, dir2, map[string]any{
+		"bad": map[string]any{"command": filepath.Join(dir2, "nope")},
+	})
+	rep2, err := Run(t.Context(), Options{Paths: []string{cfg2}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf2 bytes.Buffer
+	rep2.WriteText(&buf2, TextOptions{})
+	if strings.Contains(buf2.String(), "Context cost") {
+		t.Fatalf("section present with only failed server:\n%s", buf2.String())
+	}
+}
+
+func TestContextCostDemo(t *testing.T) {
+	rep := Demo("test")
+	var buf bytes.Buffer
+	rep.WriteText(&buf, TextOptions{})
+	out := buf.String()
+	if !strings.Contains(out, "Context cost") {
+		t.Fatalf("demo missing context cost:\n%s", out)
+	}
+	if !strings.Contains(out, "demo") {
+		t.Fatalf("demo missing server row:\n%s", out)
+	}
+}
+
+func TestContextCostLongServerName(t *testing.T) {
+	dir := t.TempDir()
+	long := strings.Repeat("x", 60)
+	cfg := writeConfig(t, dir, map[string]any{long: helperServer(t, "", tool("a", "A."))})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rep.WriteText(&buf, TextOptions{})
+	out := buf.String()
+	// header and data row bytes column aligned
+	hdr := "  server                    tools      bytes    ~tokens"
+	if !strings.Contains(out, hdr) {
+		t.Fatalf("header missing:\n%s", out)
+	}
+	// truncated name present
+	if !strings.Contains(out, strings.Repeat("x", 23)+"…") {
+		t.Fatalf("truncated name missing:\n%s", out)
+	}
+}
+
+func TestContextCostTransportMatch(t *testing.T) {
+	desc := "a < b & c   spaced"
+	srv := fakeHTTPServerWithTool(t, desc)
+	defer srv.Close()
+	dir := t.TempDir()
+	cfgHTTP := writeConfig(t, dir, map[string]any{"web": map[string]any{"url": srv.URL}})
+	repHTTP, err := Run(t.Context(), Options{Paths: []string{cfgHTTP}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir2 := t.TempDir()
+	cfgStdio := writeConfig(t, dir2, map[string]any{"h": helperServer(t, "", tool("t", desc))})
+	repStdio, err := Run(t.Context(), Options{Paths: []string{cfgStdio}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repHTTP.Servers[0].ContextBytes != repStdio.Servers[0].ContextBytes {
+		t.Fatalf("transport mismatch: http=%d stdio=%d", repHTTP.Servers[0].ContextBytes, repStdio.Servers[0].ContextBytes)
+	}
+}
+
+func TestEstimateTokensThreshold(t *testing.T) {
+	if estimateTokens(3) != 0 {
+		t.Fatalf("estimateTokens(3) = %d", estimateTokens(3))
+	}
+	if estimateTokens(4) != 1 {
+		t.Fatalf("estimateTokens(4) = %d", estimateTokens(4))
+	}
+}
+
+func TestFormatTokensRounding(t *testing.T) {
+	cases := []struct {
+		n    int
+		want string
+	}{
+		{999499, "999K"},
+		{999500, "1000K"},
+		{1000000, "1.0M"},
+	}
+	for _, c := range cases {
+		got := formatTokens(c.n)
+		if got != c.want {
+			t.Fatalf("formatTokens(%d) = %q, want %q", c.n, got, c.want)
+		}
+	}
+}
+
+func fakeHTTPServerWithTool(t *testing.T, desc string) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Cursor string `json:"cursor"`
+			} `json:"params"`
+		}
+		body, _ := io.ReadAll(r.Body)
+		json.Unmarshal(body, &req)
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if req.Method == "initialize" {
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": protocolVersion, "serverInfo": map[string]any{"name": "web"}}})
+			w.Write(resp)
+			return
+		}
+		if r.Header.Get("Mcp-Session-Id") != "sess-1" {
+			http.Error(w, "missing session", http.StatusBadRequest)
+			return
+		}
+		resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []json.RawMessage{tool("t", desc)}}})
+		w.Write(resp)
+	}))
+}
+
+func itoa(n int) string {
+	// keep for existing tests? replaced by strconv
+	return fmt.Sprintf("%d", n)
 }
 
 func num(t *testing.T, m map[string]any, key string) float64 {

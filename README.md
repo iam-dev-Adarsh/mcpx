@@ -24,6 +24,12 @@ curl -fsSL https://raw.githubusercontent.com/rohitgollarahalli/mcpx/main/install
 <summary>The same output as text (first server, plus the summary)</summary>
 
 ```
+Context cost
+  server                    tools      bytes    ~tokens
+  notes                         2        473        118
+  utils                         5       1075        268
+  2 servers, 7 tools: ~387 tokens of tool definitions per request
+
   notes  stdio · go run ./examples/poisoned-mcp -persona notes  2 tools
      4 issues
      HIGH     prompt-injection  serverInstructions

@@ -168,12 +168,17 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	rep := &Report{Version: opts.Version, Configs: configs, Servers: results}
 	var totalBytes int64
 	var totalTools int
+	var contextServers int
 	for _, s := range results {
+		if len(s.Tools) == 0 {
+			continue
+		}
 		totalBytes += s.ContextBytes
 		totalTools += len(s.Tools)
+		contextServers++
 	}
 	rep.ContextCost = &ContextCost{
-		Servers:         len(results),
+		Servers:         contextServers,
 		Tools:           totalTools,
 		Bytes:           totalBytes,
 		EstimatedTokens: int(totalBytes / 4),
@@ -456,3 +461,6 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	return l.w.Write(p)
 }
+
+// estimateTokens is the rough token estimate for a byte count (bytes / 4).
+func estimateTokens(b int64) int { return int(b / 4) }

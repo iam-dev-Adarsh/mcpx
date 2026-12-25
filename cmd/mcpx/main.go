@@ -92,6 +92,20 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		// Open and close the audit log the same way a reload does, so a
+		// config that a real start or SIGHUP rejects is rejected here too.
+		// This creates the audit file when it is missing, like a real start.
+		al, err := openAudit(cfg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_ = al.Close()
+		// Check the listen address without binding a port.
+		if _, _, err := net.SplitHostPort(cfg.Listen); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		fmt.Printf("config ok: %d server(s)\n", len(cfg.Servers))
 		os.Exit(0)
 	}

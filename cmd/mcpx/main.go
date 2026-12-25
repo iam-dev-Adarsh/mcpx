@@ -114,11 +114,7 @@ func main() {
 		}
 		// Build the integrity store from the config, like the start path,
 		// so -validate does not warn about a config a real start accepts.
-		integMode := integrity.ModeOff
-		if cfg.Inspection != nil {
-			integMode = integrity.ParseMode(cfg.Inspection.ToolIntegrity)
-		}
-		ts := integrity.NewStore(integMode)
+		ts := integrityStore(cfg)
 		if _, err := buildGateway(cfg, al, newCollector(), ts, nil, stdio.NewManager(), nil); err != nil {
 			_ = al.Close()
 			fmt.Fprintln(os.Stderr, err)
@@ -151,11 +147,7 @@ func main() {
 	// Tool-schema pin store persists across reloads so the integrity baseline
 	// (and thus rug-pull detection) survives config changes. The mode is read
 	// once at startup.
-	integMode := integrity.ModeOff
-	if cfg.Inspection != nil {
-		integMode = integrity.ParseMode(cfg.Inspection.ToolIntegrity)
-	}
-	ts := integrity.NewStore(integMode)
+	ts := integrityStore(cfg)
 
 	// Circuit-breaker state also persists across reloads (an open breaker
 	// must not reset on SIGHUP); its settings are read once at startup.
@@ -339,6 +331,17 @@ func openAudit(cfg *config.Config) (*audit.Logger, error) {
 		return audit.New(config.AuditConfig{})
 	}
 	return audit.New(*cfg.Audit)
+}
+
+// integrityStore builds the tool-schema pin store from cfg, reading the
+// integrity mode the same way in -validate and at startup so the two paths
+// cannot drift.
+func integrityStore(cfg *config.Config) *integrity.Store {
+	mode := integrity.ModeOff
+	if cfg.Inspection != nil {
+		mode = integrity.ParseMode(cfg.Inspection.ToolIntegrity)
+	}
+	return integrity.NewStore(mode)
 }
 
 // buildHandler builds the handler the process starts with. There is no earlier

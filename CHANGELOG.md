@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- `mcpx -validate` checks a config file and exits without starting the gateway. It loads the config, builds the gateway and opens the audit log as a reload does, and checks the listen address without binding it. It can't tell whether the address can actually be bound (#86).
+- `mcpx -validate` checks a config file and exits without starting the gateway. It checks the listen address first (without binding it), then loads the config, builds the gateway and opens the audit log as a reload does. It can't tell whether the address can actually be bound (#86).
 
 ### Security
 

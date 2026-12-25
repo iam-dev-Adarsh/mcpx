@@ -29,6 +29,9 @@ func TestValidateFlagValidConfig(t *testing.T) {
 	if got := strings.TrimSpace(stdout.String()); got != "config ok: 2 server(s)" {
 		t.Errorf("stdout %q, want %q", got, "config ok: 2 server(s)")
 	}
+	if stderr.String() != "" {
+		t.Errorf("stderr %q, want empty", stderr.String())
+	}
 }
 
 func TestValidateFlagNoUnenforcedWarning(t *testing.T) {
@@ -52,6 +55,9 @@ func TestValidateFlagNoUnenforcedWarning(t *testing.T) {
 	}
 	if strings.Contains(stderr.String(), "not enforced") {
 		t.Errorf("stderr %q contains unenforced warning", stderr.String())
+	}
+	if strings.Contains(stderr.String(), "WARN") {
+		t.Errorf("stderr %q contains a WARN line", stderr.String())
 	}
 }
 
@@ -142,6 +148,40 @@ func TestValidateFlagBadListenAddress(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "missing port in address") {
 		t.Errorf("stderr %q missing error about missing port", stderr.String())
+	}
+}
+
+func TestValidateFlagBadListenLeavesNoAuditFile(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	auditPath := filepath.Join(dir, "audit.log")
+	path := filepath.Join(dir, "mcpx.yaml")
+	writeConfig(t, path, "listen: nope\n"+auditFileYAML(auditPath)+"servers:\n  - name: a\n    url: http://127.0.0.1:1/mcp\n")
+
+	cmd := exec.Command(exe, "-validate", "-c", path) //nolint:gosec
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err == nil {
+		t.Fatalf("expected failure, got success\nstdout=%s\nstderr=%s", stdout.String(), stderr.String())
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	if !ok || exitErr.ExitCode() != 1 {
+		t.Errorf("exit code = %v, want 1", err)
+	}
+	if stdout.String() != "" {
+		t.Errorf("stdout %q, want empty", stdout.String())
+	}
+	if !strings.HasPrefix(stderr.String(), "listen:") {
+		t.Errorf("stderr %q does not start with listen:", stderr.String())
+	}
+	if _, err := os.Stat(auditPath); !os.IsNotExist(err) {
+		t.Errorf("audit file exists or stat failed: %v", err)
 	}
 }
 

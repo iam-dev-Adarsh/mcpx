@@ -31,6 +31,30 @@ func TestValidateFlagValidConfig(t *testing.T) {
 	}
 }
 
+func TestValidateFlagNoUnenforcedWarning(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "mcpx.yaml")
+	writeConfig(t, path, "listen: 127.0.0.1:0\nservers:\n  - name: a\n    url: http://127.0.0.1:9/mcp\ninspection:\n  tool_integrity: enforce\nlimits:\n  max_tools_per_server: 5\n")
+
+	cmd := exec.Command(exe, "-validate", "-c", path) //nolint:gosec
+	cmd.Env = append(os.Environ(), runMainEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("validate failed: %v\nstdout=%s\nstderr=%s", err, stdout.String(), stderr.String())
+	}
+	if got := strings.TrimSpace(stdout.String()); got != "config ok: 1 server(s)" {
+		t.Errorf("stdout %q, want %q", got, "config ok: 1 server(s)")
+	}
+	if strings.Contains(stderr.String(), "not enforced") {
+		t.Errorf("stderr %q contains unenforced warning", stderr.String())
+	}
+}
+
 func TestValidateFlagInvalidConfig(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -113,6 +137,9 @@ func TestValidateFlagBadListenAddress(t *testing.T) {
 	if stdout.String() != "" {
 		t.Errorf("stdout %q, want empty", stdout.String())
 	}
+	if !strings.Contains(stderr.String(), "listen:") {
+		t.Errorf("stderr %q missing listen prefix", stderr.String())
+	}
 	if !strings.Contains(stderr.String(), "missing port in address") {
 		t.Errorf("stderr %q missing error about missing port", stderr.String())
 	}
@@ -141,6 +168,9 @@ func TestValidateFlagBadServerURL(t *testing.T) {
 	}
 	if stdout.String() != "" {
 		t.Errorf("stdout %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "parsing URL") {
+		t.Errorf("stderr %q missing URL parse error", stderr.String())
 	}
 }
 
@@ -192,6 +222,9 @@ func TestValidateFlagListenPort(t *testing.T) {
 			}
 			if stdout.String() != "" {
 				t.Errorf("stdout %q, want empty", stdout.String())
+			}
+			if !strings.Contains(stderr.String(), "listen:") {
+				t.Errorf("stderr %q missing listen error", stderr.String())
 			}
 		})
 	}

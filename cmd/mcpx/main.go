@@ -92,31 +92,39 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		// Check the listen address without binding a port, before opening
+		// the audit log, so a bad listen value leaves no audit file behind.
+		// It can't tell whether the address can actually be bound.
+		_, port, err := net.SplitHostPort(cfg.Listen)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+			os.Exit(1)
+		}
+		if _, err := net.LookupPort("tcp", port); err != nil {
+			fmt.Fprintf(os.Stderr, "listen: %v\n", err)
+			os.Exit(1)
+		}
 		// Load the config, build the gateway and open the audit log as a
-		// reload does, and check the listen address without binding it. It
-		// can't tell whether the address can actually be bound.
-		// This creates the audit file when it is missing, like a real start.
+		// reload does. This creates the audit file when it is missing, like
+		// a real start.
 		al, err := openAudit(cfg)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		if _, err := buildGateway(cfg, al, newCollector(), integrity.NewStore(integrity.ModeOff), nil, stdio.NewManager(), nil); err != nil {
+		// Build the integrity store from the config, like the start path,
+		// so -validate does not warn about a config a real start accepts.
+		integMode := integrity.ModeOff
+		if cfg.Inspection != nil {
+			integMode = integrity.ParseMode(cfg.Inspection.ToolIntegrity)
+		}
+		ts := integrity.NewStore(integMode)
+		if _, err := buildGateway(cfg, al, newCollector(), ts, nil, stdio.NewManager(), nil); err != nil {
 			_ = al.Close()
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
 		_ = al.Close()
-		// Check the listen address without binding a port.
-		_, port, err := net.SplitHostPort(cfg.Listen)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		if _, err := net.LookupPort("tcp", port); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
 		fmt.Printf("config ok: %d server(s)\n", len(cfg.Servers))
 		os.Exit(0)
 	}

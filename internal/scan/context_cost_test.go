@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -419,6 +420,8 @@ func TestFormatTokensRounding(t *testing.T) {
 		n    int
 		want string
 	}{
+		{999, "999"},
+		{1000, "1K"},
 		{999499, "999K"},
 		{999500, "1.0M"},
 		{1000000, "1.0M"},
@@ -633,5 +636,132 @@ func TestContextCostLongestDescriptionsRedacted(t *testing.T) {
 	out := buf.String()
 	if strings.Contains(out, token) {
 		t.Fatalf("token leaked in output:\n%s", out)
+	}
+}
+
+// contextBlock renders rep as text and returns the context cost section.
+func contextBlock(t *testing.T, rep *Report) string {
+	t.Helper()
+	var buf bytes.Buffer
+	rep.WriteText(&buf, TextOptions{})
+	_, rest, ok := strings.Cut(buf.String(), "Context cost\n")
+	if !ok {
+		t.Fatalf("missing context cost section:\n%s", buf.String())
+	}
+	block, _, _ := strings.Cut(rest, "\n\n")
+	return block
+}
+
+func TestContextCostBlockSkipsErroredServers(t *testing.T) {
+	servers := []ServerResult{
+		{Server: Server{Name: "good\x1b[31m\u202e"}, Tools: []string{"a", "b"}, ContextBytes: 8000},
+		{Server: Server{Name: "partial"}, Tools: []string{"c"}, ContextBytes: 4000, Error: "page error"},
+	}
+	table := "  server                    tools      bytes    ~tokens\n" +
+		"  good\\u{202E}                  2       8000         2K\n" +
+		"  1 server, 2 tools: ~2K tokens of tool definitions per request"
+	cases := []struct {
+		name string
+		cost *ContextCost
+		want string
+	}{
+		{"with totals", &ContextCost{Servers: 1, Tools: 2, Bytes: 8000, Unmeasured: 1}, table + "\n  1 server not measured"},
+		{"without totals", nil, table},
+	}
+	for _, c := range cases {
+		rep := &Report{Configs: []ConfigFile{{Path: "c.json"}}, Servers: servers, ContextCost: c.cost}
+		if got := contextBlock(t, rep); got != c.want {
+			t.Errorf("%s: block =\n%q\nwant\n%q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestContextCostLongestDescriptionsText(t *testing.T) {
+	long := strings.Repeat("x", 70)
+	clipped := strings.Repeat("x", 61) + "..."
+	rep := &Report{
+		Configs:     []ConfigFile{{Path: "c.json"}},
+		ContextCost: &ContextCost{Servers: 1, Tools: 3, Bytes: 40},
+		LongestDescriptions: []LongestDescription{
+			{Server: long, Tool: long, DescriptionBytes: 2},
+			{Server: "s\x1b[31m\u202e", Tool: "t\x1b[2J\u202e", DescriptionBytes: 1},
+		},
+	}
+	want := "  longest descriptions:\n" +
+		"    " + clipped + "/" + clipped + ": 2 bytes\n" +
+		"    s\\u{202E}/t\\u{202E}: 1 byte"
+	if got := contextBlock(t, rep); !strings.HasSuffix(got, "\n"+want) {
+		t.Fatalf("block =\n%q\nwant suffix\n%q", got, want)
+	}
+}
+
+func TestContextCostExcludedServers(t *testing.T) {
+	dir := t.TempDir()
+	pages := [][]json.RawMessage{{tool("partial_tool", "A description longer than the good one.")}}
+	cfg := writeConfig(t, dir, map[string]any{
+		"empty":   helperServer(t, ""),
+		"good":    helperServer(t, "", tool("a", "A.")),
+		"partial": helperServerPages(t, "", pages, 2),
+		"skipped": map[string]any{},
+	})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]ServerResult{}
+	for _, s := range rep.Servers {
+		byName[s.Name] = s
+	}
+	if byName["skipped"].Skip == "" || byName["partial"].Error == "" {
+		t.Fatalf("fixture: skipped = %+v, partial = %+v", byName["skipped"], byName["partial"])
+	}
+	if e := byName["empty"]; e.ContextBytes != 0 || e.EstimatedTokens != 0 {
+		t.Errorf("empty server: bytes = %d, tokens = %d, want 0", e.ContextBytes, e.EstimatedTokens)
+	}
+	good := byName["good"].ContextBytes
+	wantCost := ContextCost{Servers: 1, Tools: 1, Bytes: good, EstimatedTokens: int(good / 4), Unmeasured: 1}
+	if *rep.ContextCost != wantCost {
+		t.Errorf("contextCost = %+v, want %+v", *rep.ContextCost, wantCost)
+	}
+	wantLongest := []LongestDescription{{Server: "good", Tool: "a", DescriptionBytes: 2}}
+	if !reflect.DeepEqual(rep.LongestDescriptions, wantLongest) {
+		t.Errorf("longestDescriptions = %+v, want %+v", rep.LongestDescriptions, wantLongest)
+	}
+}
+
+func TestLongestDescriptionsTieBreakByServer(t *testing.T) {
+	got := computeLongestDescriptions([]ServerResult{
+		{Server: Server{Name: "b"}, rawTools: []json.RawMessage{tool("a", "same")}},
+		{Server: Server{Name: "a"}, rawTools: []json.RawMessage{tool("z", "same")}},
+	})
+	want := []LongestDescription{
+		{Server: "a", Tool: "z", DescriptionBytes: 4},
+		{Server: "b", Tool: "a", DescriptionBytes: 4},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestLongestDescriptionsRedactsServerAndTool(t *testing.T) {
+	token := "sk-SUPERSECRET123456"
+	got := computeLongestDescriptions([]ServerResult{{
+		Server:   Server{Name: "s_" + token, Headers: map[string]string{"Authorization": "Bearer " + token}},
+		rawTools: []json.RawMessage{tool("t_"+token, "desc")},
+	}})
+	want := []LongestDescription{{Server: "s_" + redacted, Tool: "t_" + redacted, DescriptionBytes: 4}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestContextCostDemoLongestDescriptions(t *testing.T) {
+	want := []LongestDescription{
+		{Server: "demo", Tool: "get_weather", DescriptionBytes: 236},
+		{Server: "demo", Tool: "read_note", DescriptionBytes: 159},
+		{Server: "demo", Tool: "add", DescriptionBytes: 16},
+	}
+	if got := Demo("test").LongestDescriptions; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

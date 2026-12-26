@@ -271,8 +271,8 @@ func computeLongestDescriptions(results []ServerResult) []LongestDescription {
 				tool = mcp.ToolName(raw)
 			}
 			cands = append(cands, LongestDescription{
-				Server:           s.Name,
-				Tool:             tool,
+				Server:           s.redactError(s.Name),
+				Tool:             s.redactError(tool),
 				DescriptionBytes: len(t.Description),
 			})
 		}

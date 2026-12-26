@@ -320,7 +320,6 @@ func TestContextCostFailedServers(t *testing.T) {
 	}
 	// failed server must not appear in the context cost table
 	ci := strings.Index(out, "Context cost")
-	_ = ci
 	region := out[ci:]
 	if i := strings.Index(region, "longest descriptions"); i >= 0 {
 		region = region[:i]
@@ -580,5 +579,59 @@ func TestContextCostDemoBytes(t *testing.T) {
 	}
 	if rep.ContextCost.Bytes != 768 {
 		t.Fatalf("contextCost.bytes = %d, want 768", rep.ContextCost.Bytes)
+	}
+}
+
+func TestContextCostLongestDescriptionsRedacted(t *testing.T) {
+	token := "sk-SUPERSECRET123456"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+			Params struct {
+				Cursor string `json:"cursor"`
+			} `json:"params"`
+		}
+		body, _ := io.ReadAll(r.Body)
+		json.Unmarshal(body, &req)
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if req.Method != "initialize" && r.Header.Get("Mcp-Session-Id") != "sess-1" {
+			http.Error(w, "missing session", http.StatusBadRequest)
+			return
+		}
+		var result any
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			result = map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"protocolVersion": protocolVersion, "serverInfo": map[string]any{"name": "web"}}}
+		case "tools/list":
+			result = map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"tools": []json.RawMessage{tool("t_"+token, "desc")}}}
+		}
+		resp, _ := json.Marshal(result)
+		w.Write(resp)
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := writeConfig(t, dir, map[string]any{"web": map[string]any{"url": srv.URL, "headers": map[string]string{"Authorization": "Bearer " + token}}})
+	rep, err := Run(t.Context(), Options{Paths: []string{cfg}, Timeout: 10 * time.Second, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	rep.WriteText(&buf, TextOptions{})
+	out := buf.String()
+	if strings.Contains(out, token) {
+		t.Fatalf("token leaked in output:\n%s", out)
 	}
 }

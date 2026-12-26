@@ -173,7 +173,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		if ld := r.LongestDescriptions; len(ld) > 0 {
 			fmt.Fprintln(w, p.dim("  longest descriptions:"))
 			for _, d := range ld {
-				fmt.Fprintf(w, "    %s/%s: %s\n", SafeText(d.Server), clipDots(SafeText(d.Tool), 64), plural(d.DescriptionBytes, "byte"))
+				fmt.Fprintf(w, "    %s/%s: %s\n", clipDots(SafeText(d.Server), 64), clipDots(SafeText(d.Tool), 64), plural(d.DescriptionBytes, "byte"))
 			}
 		}
 		fmt.Fprintln(w)

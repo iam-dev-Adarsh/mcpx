@@ -161,7 +161,6 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 					r.Error = s.redactError(err.Error())
 					r.ContextBytes = 0
 					r.EstimatedTokens = 0
-					r.rawTools = nil
 				}
 			}
 			results[i] = r
@@ -180,8 +179,14 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 	var contextServers int
 	var unmeasured int
 	for _, s := range results {
-		if len(s.Tools) == 0 || s.Error != "" {
+		if s.Skip != "" {
+			continue
+		}
+		if s.Error != "" {
 			unmeasured++
+			continue
+		}
+		if len(s.Tools) == 0 {
 			continue
 		}
 		totalBytes += s.ContextBytes

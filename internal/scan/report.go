@@ -145,7 +145,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 		fmt.Fprintln(w, p.bold("Context cost"))
 		fmt.Fprintf(w, "  %-24s %6s %10s %10s\n", "server", "tools", "bytes", "~tokens")
 		for _, s := range r.Servers {
-			if len(s.Tools) == 0 {
+			if len(s.Tools) == 0 || s.Error != "" {
 				continue
 			}
 			fmt.Fprintf(w, "  %-24s %6d %10d %10s\n", clipName(SafeText(s.Name), 24), len(s.Tools), s.ContextBytes, formatTokens(int(s.ContextBytes/4)))
@@ -158,7 +158,7 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 			tools = r.ContextCost.Tools
 		} else {
 			for _, s := range r.Servers {
-				if len(s.Tools) == 0 {
+				if len(s.Tools) == 0 || s.Error != "" {
 					continue
 				}
 				total += s.ContextBytes
@@ -167,6 +167,9 @@ func (r *Report) WriteText(w io.Writer, o TextOptions) {
 			}
 		}
 		fmt.Fprintf(w, "  %s, %s: ~%s tokens of tool definitions per request\n", plural(servers, "server"), plural(tools, "tool"), formatTokens(int(total/4)))
+		if r.ContextCost != nil && r.ContextCost.Unmeasured > 0 {
+			fmt.Fprintf(w, "  %s not measured\n", plural(r.ContextCost.Unmeasured, "server"))
+		}
 		if ld := r.LongestDescriptions; len(ld) > 0 {
 			fmt.Fprintln(w, p.dim("  longest descriptions:"))
 			for _, d := range ld {

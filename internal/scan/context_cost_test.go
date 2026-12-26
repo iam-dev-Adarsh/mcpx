@@ -318,6 +318,16 @@ func TestContextCostFailedServers(t *testing.T) {
 	if !strings.Contains(out, strings.TrimSpace(row)) {
 		t.Fatalf("good row missing: want %q %s", row, out)
 	}
+	// failed server must not appear in the context cost table
+	ci := strings.Index(out, "Context cost")
+	_ = ci
+	region := out[ci:]
+	if i := strings.Index(region, "longest descriptions"); i >= 0 {
+		region = region[:i]
+	}
+	if strings.Contains(region, "bad") {
+		t.Fatalf("failed server present in context cost table: %s", region)
+	}
 	// total line should mention 1 server
 	if !strings.Contains(out, "1 server, 1 tool:") {
 		t.Fatalf("total line wrong: %s", out)
